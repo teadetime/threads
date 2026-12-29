@@ -1,0 +1,17 @@
+node_modules/
+dist/
+shots/
+# real recordings / transcripts never get committed
+recordings/
+*.wav
+*.m4a
+# real conversations: never commit
+viewer/public/data/private/
+threads-out/
+pipeline/.venv/
+*.egg-info/
+__pycache__/
+threads-data/
+threads-models/
+.chrome-test-profile/
+.brave-test-profile/

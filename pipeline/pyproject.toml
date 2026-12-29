@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "threads-pipeline"
+version = "0.1.0"
+description = "Turn a recorded conversation into a threads topic tree, fully offline."
+requires-python = ">=3.10"
+license = { text = "PolyForm-Noncommercial-1.0.0" }
+dependencies = [
+  "faster-whisper>=1.0",   # speech-to-text (CTranslate2, CPU/CUDA), decodes audio via PyAV
+  "sherpa-onnx>=1.10",     # speaker diarization (ONNX, no torch, no HF login)
+  "numpy",
+  "huggingface_hub",       # model downloads (cached)
+  "requests",              # OpenAI-compatible LLM endpoints (Ollama, LM Studio, llama-server)
+  "platformdirs",
+]
+
+[project.optional-dependencies]
+# In-process LLM. Builds llama.cpp from source on install (needs a C++ compiler);
+# uses Metal on Apple Silicon automatically. Skip it and pass --llm-url instead
+# if you already run Ollama / LM Studio.
+llm = ["llama-cpp-python>=0.3"]
+# Homelab server: `threads serve`
+server = ["fastapi>=0.110", "uvicorn>=0.29", "python-multipart>=0.0.9"]
+
+[project.scripts]
+threads = "threads_pipeline.cli:main"
+
+[tool.setuptools]
+packages = ["threads_pipeline"]
+
+[tool.setuptools.package-data]
+threads_pipeline = ["prompts.json"]

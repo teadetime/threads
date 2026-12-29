@@ -1,0 +1,15 @@
+services:
+  threads:
+    build: .
+    image: threads:latest
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./threads-data:/data      # uploads + results (private: back it up, don't share it)
+      - ./threads-models:/models  # downloaded models (~3 GB, re-downloadable)
+    environment:
+      THREADS_WHISPER: small.en   # tiny.en / base.en are faster, medium.en is better
+      # Uncomment to require a login (recommended if anyone else is on the network):
+      # THREADS_USER: me
+      # THREADS_PASSWORD: change-me
+    restart: unless-stopped

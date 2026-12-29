@@ -1,0 +1,418 @@
+import { buildModel } from "./model.js";
+import { LAYOUTS } from "./layouts.js";
+import { Viewer, nodeColor, fmtTime } from "./scene.js";
+import { server, detectServer, serverJobs, serverResult, serverDelete, serverUpload, local, devFiles, demoFiles } from "./library.js";
+
+const $ = (s) => document.querySelector(s);
+
+// ---------------------------------------------------------------------------
+// Settings (persisted locally)
+// ---------------------------------------------------------------------------
+const DEFAULTS = {
+  layout: "river", colorBy: "thread", labels: "all", trail: "recent",
+  routed: true, ghost: false, assoc: true, follow: false, flat: false,
+  step: 1, spread: 1, dotSize: 0.28, branchWidth: 2.5, trailWidth: 4, trailLength: 60, transition: 6, bloom: 0.9,
+};
+const STORE = "threads.settings.v2";
+const S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(STORE) || "{}") };
+if (!LAYOUTS[S.layout]) S.layout = DEFAULTS.layout;
+const save = () => localStorage.setItem(STORE, JSON.stringify(S));
+// URL hash overrides for bookmarking a view, e.g. #layout=canopy&t=400&data=catchup
+const HASH = new URLSearchParams(location.hash.slice(1));
+if (LAYOUTS[HASH.get("layout")]) S.layout = HASH.get("layout");
+for (const [k, v] of HASH) if (k in DEFAULTS && k !== "layout") S[k] = typeof DEFAULTS[k] === "number" ? +v : typeof DEFAULTS[k] === "boolean" ? v === "1" : v;
+
+const CONTROLS = [
+  { k: "colorBy", label: "color by", type: "select", options: { thread: "train of thought", branch: "top-level topic", speaker: "who raised it" } },
+  { k: "labels", label: "labels", type: "select", options: { all: "all", smart: "smart", none: "none" } },
+  { k: "trail", label: "orb trail", type: "select", options: { recent: "recent (comet)", full: "full walk", off: "off" } },
+  { k: "routed", label: "walk the branches", type: "check" },
+  { k: "ghost", label: "show future", type: "check" },
+  { k: "assoc", label: "associations", type: "check" },
+  { k: "follow", label: "follow orb", type: "check" },
+  { k: "flat", label: "river: flat 2D", type: "check" },
+  { k: "step", label: "dot spacing", type: "range", min: 0.4, max: 2.5, step: 0.05 },
+  { k: "spread", label: "branch spread", type: "range", min: 0.3, max: 2.5, step: 0.05 },
+  { k: "dotSize", label: "dot size", type: "range", min: 0.08, max: 0.8, step: 0.02 },
+  { k: "branchWidth", label: "branch width", type: "range", min: 0.5, max: 6, step: 0.25 },
+  { k: "trailLength", label: "trail length (s)", type: "range", min: 5, max: 300, step: 5 },
+  { k: "trailWidth", label: "trail width", type: "range", min: 1, max: 10, step: 0.5 },
+  { k: "transition", label: "jump time (s)", type: "range", min: 0.5, max: 20, step: 0.5 },
+  { k: "bloom", label: "glow", type: "range", min: 0, max: 2.5, step: 0.05 },
+];
+
+const viewer = new Viewer($("#stage"));
+let model = null;
+let playing = false;
+let t = 0;
+
+function rebuild(opts = {}) {
+  if (!model) return;
+  viewer.set(model, S.layout, { ...S }, opts);
+  viewer.setTime(t);
+  drawTimeline();
+}
+
+// ---------------------------------------------------------------------------
+// Controls
+// ---------------------------------------------------------------------------
+const layoutBar = $("#layouts");
+Object.entries(LAYOUTS).forEach(([key, L], i) => {
+  const b = document.createElement("button");
+  b.textContent = `${i + 1} ${L.name}`;
+  b.dataset.key = key;
+  b.onclick = () => setLayout(key);
+  layoutBar.appendChild(b);
+});
+function setLayout(key) {
+  S.layout = key; save();
+  for (const b of layoutBar.children) b.classList.toggle("on", b.dataset.key === key);
+  $("#blurb").textContent = LAYOUTS[key].blurb;
+  rebuild({ resetCamera: true });
+}
+
+const ctlRoot = $("#controls");
+const ctlEls = {};
+for (const c of CONTROLS) {
+  const row = document.createElement("div");
+  row.className = "ctl" + (c.type === "check" ? " check" : "");
+  const lab = document.createElement("label");
+  lab.textContent = c.label;
+  row.appendChild(lab);
+  let input;
+  if (c.type === "select") {
+    input = document.createElement("select");
+    for (const [v, txt] of Object.entries(c.options)) input.add(new Option(txt, v));
+    input.value = S[c.k];
+    input.onchange = () => { S[c.k] = input.value; save(); rebuild(); };
+  } else if (c.type === "check") {
+    input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = S[c.k];
+    input.onchange = () => { S[c.k] = input.checked; save(); rebuild(); };
+  } else {
+    input = document.createElement("input");
+    Object.assign(input, { type: "range", min: c.min, max: c.max, step: c.step, value: S[c.k] });
+    const val = document.createElement("span");
+    val.className = "val";
+    val.textContent = S[c.k];
+    input.oninput = () => { S[c.k] = +input.value; val.textContent = input.value; save(); rebuild(); };
+    row.append(input, val);
+    ctlEls[c.k] = input;
+    ctlRoot.appendChild(row);
+    continue;
+  }
+  row.appendChild(input);
+  ctlEls[c.k] = input;
+  ctlRoot.appendChild(row);
+}
+$("#resetcam").onclick = () => viewer.resetCamera();
+
+// ---------------------------------------------------------------------------
+// Library: homelab server jobs, this browser (IndexedDB), dev files, demos.
+// ---------------------------------------------------------------------------
+async function loadUrl(url) { loadLog(await (await fetch(url)).json()); }
+function loadLog(log) {
+  model = buildModel(log);
+  t = +(HASH.get("t") ?? 0);
+  playing = false;
+  $("#play").textContent = "▶";
+  $("#speakers").innerHTML = model.meta.speakers.map((s) => `<span style="--c:${s.color}">${s.name}</span>`).join("");
+  lastU = -1;
+  lastNode = null;
+  rebuild({ resetCamera: true });
+}
+
+const ds = $("#dataset");
+let jobs = [];
+async function refreshLibrary(select) {
+  const [srv, loc, dev, demo] = await Promise.all([serverJobs().catch(() => []), local.list().catch(() => []), import.meta.env.DEV ? devFiles() : [], demoFiles()]);
+  jobs = srv;
+  const prev = select ?? ds.value;
+  ds.innerHTML = "";
+  const group = (label, items) => {
+    if (!items.length) return;
+    const g = document.createElement("optgroup");
+    g.label = label;
+    for (const [value, text] of items) g.appendChild(new Option(text, value));
+    ds.appendChild(g);
+  };
+  group("Homelab", srv.filter((j) => j.status === "done").map((j) => [`server:${j.id}`, j.title]));
+  group("This browser", loc.map((c) => [`local:${c.id}`, c.title]));
+  group("Dev files", dev.map((f) => [`url:${f}`, f.split("/").pop().replace(".threads.json", "")]));
+  group("Demos", demo.map((f) => [`url:${f}`, f.split("/").pop().replace(".threads.json", "")]));
+  if ([...ds.options].some((o) => o.value === prev)) ds.value = prev;
+  renderJobs();
+  updateWhere();
+}
+function updateWhere() {
+  const v = ds.value || "";
+  $("#where").textContent = v.startsWith("server:") ? "on homelab" : v.startsWith("local:") ? "in this browser" : "";
+  $("#delbtn").disabled = !(v.startsWith("server:") || v.startsWith("local:"));
+}
+async function openSelected() {
+  const v = ds.value;
+  if (!v) return;
+  updateWhere();
+  const [kind, id] = [v.slice(0, v.indexOf(":")), v.slice(v.indexOf(":") + 1)];
+  if (kind === "server") loadLog(await serverResult(id));
+  else if (kind === "local") loadLog(await local.get(id));
+  else loadUrl(id);
+}
+ds.onchange = openSelected;
+$("#delbtn").onclick = async () => {
+  const v = ds.value, label = ds.selectedOptions[0]?.text;
+  if (!confirm(`Delete "${label}"? ${v.startsWith("server:") ? "This removes the recording and all results from the server." : "This removes it from this browser."}`)) return;
+  if (v.startsWith("server:")) await serverDelete(v.slice(7));
+  else if (v.startsWith("local:")) await local.remove(v.slice(6));
+  await refreshLibrary("");
+  openSelected();
+};
+
+// Jobs in progress (server) + browser processing, with live progress.
+const browserJobs = new Map();
+function renderJobs() {
+  const active = [
+    ...jobs.filter((j) => j.status !== "done").map((j) => ({ ...j, where: "homelab" })),
+    ...browserJobs.values(),
+  ];
+  $("#jobs").innerHTML = active.map((j) => `
+    <div class="job ${j.status === "error" ? "error" : ""}" data-id="${j.id}" data-where="${j.where}">
+      <div class="t"><b>${j.title}</b><span>${j.where} · ${j.status === "queued" ? "queued" : j.status === "error" ? "failed" : j.stage}</span></div>
+      <div class="bar"><i style="width:${(100 * (j.status === "error" ? 1 : j.progress || 0)).toFixed(1)}%"></i></div>
+      <div class="m">${j.status === "error" ? j.error : j.message || ""}${j.status === "error" && j.where === "homelab" ? ` · <a href="#" data-del="${j.id}">remove</a>` : ""}</div>
+    </div>`).join("");
+}
+$("#jobs").onclick = async (e) => {
+  const id = e.target.dataset?.del;
+  if (id) { e.preventDefault(); await serverDelete(id); refreshLibrary(); }
+};
+let pollTimer = null;
+async function poll() {
+  if (!server.available) return;
+  const before = new Set(jobs.filter((j) => j.status === "done").map((j) => j.id));
+  jobs = await serverJobs().catch(() => jobs);
+  const finished = jobs.find((j) => j.status === "done" && !before.has(j.id));
+  if (finished) await refreshLibrary(`server:${finished.id}`).then(openSelected);
+  else renderJobs();
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, jobs.some((j) => j.status === "running" || j.status === "queued") ? 2000 : 15000);
+}
+
+// New conversation dialog.
+const dlg = $("#newdlg"), form = $("#newform");
+const parseMMSS = (s) => (s ? s.split(":").reduce((a, p) => a * 60 + +p, 0) : null);
+function openNew(file) {
+  form.reset();
+  $("#newmsg").textContent = "";
+  // Processing in this browser is the default; a homelab server is an advanced
+  // option, remembered once chosen.
+  const srv = form.querySelector('input[value="server"]');
+  srv.disabled = !server.available;
+  $("#srvnote").textContent = server.available ? "(connected)" : "(not connected: open the viewer from your threads server to use it)";
+  const useServer = server.available && localStorage.getItem("threads.where") === "server";
+  (useServer ? srv : form.querySelector('input[value="browser"]')).checked = true;
+  $("#advanced").open = useServer;
+  const llm = localStorage.getItem("threads.llm");
+  form.llm.value = [...form.llm.options].some((op) => op.value === llm) ? llm : "auto";
+  if (file) {
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    form.file.files = dt.files;
+    form.title.value = file.name.replace(/\.[^.]+$/, "");
+  }
+  dlg.showModal();
+}
+$("#newbtn").onclick = () => openNew();
+form.onsubmit = async (e) => {
+  if (e.submitter?.value !== "go") return;
+  e.preventDefault();
+  const file = form.file.files[0];
+  if (!file) return;
+  const opts = {
+    title: form.title.value.trim() || file.name.replace(/\.[^.]+$/, ""),
+    names: form.names.value,
+    speakers: +form.speakers.value || 2,
+    start: parseMMSS(form.start.value) || 0,
+    duration: parseMMSS(form.duration.value),
+  };
+  const where = form.where.value;
+  localStorage.setItem("threads.where", where);
+  localStorage.setItem("threads.llm", form.llm.value);
+  if (where === "browser") opts.llm = form.llm.value;
+  if (where === "server") {
+    $("#gobtn").disabled = true;
+    try {
+      await serverUpload(file, opts, (f) => ($("#newmsg").textContent = `uploading… ${(100 * f).toFixed(0)}%`));
+      dlg.close();
+      await refreshLibrary();
+      poll();
+    } catch (err) {
+      $("#newmsg").textContent = `Upload failed: ${err.message}`;
+    } finally {
+      $("#gobtn").disabled = false;
+    }
+  } else {
+    dlg.close();
+    processInBrowser(file, opts);
+  }
+};
+
+async function processInBrowser(file, opts) {
+  const id = crypto.randomUUID().slice(0, 8);
+  const job = { id, title: opts.title, where: "this browser", status: "running", stage: "starting", progress: 0, message: "" };
+  browserJobs.set(id, job);
+  renderJobs();
+  viewer.busy = true;
+  try {
+    const { runInBrowser } = await import("./browser/run.js");
+    const log = await runInBrowser(file, opts, (stage, frac, message) => {
+      Object.assign(job, { stage, progress: frac, message });
+      renderJobs();
+    });
+    const lid = await local.put(log, opts.title);
+    browserJobs.delete(id);
+    await refreshLibrary(`local:${lid}`);
+    openSelected();
+  } catch (err) {
+    console.error(err);
+    Object.assign(job, { status: "error", error: err.message || String(err) });
+    renderJobs();
+  } finally {
+    viewer.busy = [...browserJobs.values()].some((j) => j.status === "running");
+  }
+}
+
+// Open a file: a .threads.json is saved to this browser's library; audio opens the New dialog.
+async function openFile(file) {
+  if (/\.json$/i.test(file.name)) {
+    const log = JSON.parse(await file.text());
+    const lid = await local.put(log, log.meta?.title || file.name.replace(/\.threads\.json$|\.json$/i, ""));
+    await refreshLibrary(`local:${lid}`);
+    openSelected();
+  } else openNew(file);
+}
+$("#file").onchange = (e) => e.target.files[0] && openFile(e.target.files[0]);
+addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dragging"); });
+addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("dragging"); });
+addEventListener("drop", (e) => {
+  e.preventDefault();
+  document.body.classList.remove("dragging");
+  if (e.dataTransfer.files[0]) openFile(e.dataTransfer.files[0]);
+});
+
+detectServer().then(async () => {
+  await refreshLibrary();
+  if (HASH.get("data")) ds.value = [...ds.options].find((o) => o.value.endsWith(`/${HASH.get("data")}.threads.json`))?.value ?? ds.value;
+  openSelected();
+  poll();
+});
+
+// ---------------------------------------------------------------------------
+// Timeline mini-map: one lane per train of thought over time; doubles as the scrubber
+// ---------------------------------------------------------------------------
+const tl = $("#timeline"), canvas = tl.querySelector("canvas"), ctx = canvas.getContext("2d");
+function drawTimeline() {
+  if (!model) return;
+  const dpr = devicePixelRatio, w = tl.clientWidth, h = tl.clientHeight;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const D = model.duration;
+  const nC = model.chains.length;
+  const y = (id) => 4 + (model.nodes.get(id).chain / Math.max(1, nC - 1)) * (h - 8);
+  const x = (tt) => (tt / D) * w;
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = "rgba(148,163,184,0.25)";
+  ctx.beginPath();
+  model.segments.forEach((s, i) => {
+    if (i) { ctx.moveTo(x(s.t0), y(model.segments[i - 1].node)); ctx.lineTo(x(s.t0), y(s.node)); }
+  });
+  ctx.stroke();
+  ctx.lineWidth = 3;
+  for (const s of model.segments) {
+    ctx.strokeStyle = "#" + nodeColor(model, s.node, S.colorBy).getHexString();
+    ctx.beginPath(); ctx.moveTo(x(s.t0), y(s.node)); ctx.lineTo(x(s.t1), y(s.node)); ctx.stroke();
+  }
+  ctx.fillStyle = "#fde68a";
+  for (const a of model.assocs) ctx.fillRect(x(a.t) - 1, 0, 2, 4);
+  ctx.fillStyle = "#fff";
+  for (const a of model.asides) ctx.fillRect(x(a.t) - 1, h - 4, 2, 4);
+}
+new ResizeObserver(drawTimeline).observe(tl);
+let scrubbing = false;
+const scrubTo = (e) => {
+  const r = tl.getBoundingClientRect();
+  t = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * model.duration;
+};
+tl.onpointerdown = (e) => { if (!model) return; scrubbing = true; tl.setPointerCapture(e.pointerId); scrubTo(e); };
+tl.onpointermove = (e) => scrubbing && scrubTo(e);
+tl.onpointerup = () => (scrubbing = false);
+
+// ---------------------------------------------------------------------------
+// Playback, transcript, breadcrumb
+// ---------------------------------------------------------------------------
+const togglePlay = () => {
+  if (model && t >= model.duration) t = 0;
+  playing = !playing;
+  $("#play").textContent = playing ? "❚❚" : "▶";
+};
+$("#play").onclick = togglePlay;
+viewer.onJump = (tt) => (t = tt);
+
+addEventListener("keydown", (e) => {
+  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
+  const keys = Object.keys(LAYOUTS);
+  if (e.key === " ") { e.preventDefault(); togglePlay(); }
+  else if (e.key === "ArrowRight") t += 10;
+  else if (e.key === "ArrowLeft") t -= 10;
+  else if (e.key >= "1" && e.key <= String(keys.length)) setLayout(keys[+e.key - 1]);
+  else if (e.key === "r") viewer.resetCamera();
+  else if (e.key === "h") document.body.classList.toggle("bare");
+  else if (e.key === "g") { S.ghost = !S.ghost; ctlEls.ghost.checked = S.ghost; save(); rebuild(); }
+  else if (e.key === "f") { S.follow = !S.follow; ctlEls.follow.checked = S.follow; save(); rebuild(); }
+});
+
+let lastU = -1, lastNode = null;
+function updateSide() {
+  const ui = model.utteranceAt(t);
+  if (ui !== lastU) {
+    lastU = ui;
+    const from = Math.max(0, ui - 5), to = Math.min(model.utterances.length, ui + 7);
+    const html = [];
+    for (let i = from; i < to; i++) {
+      const u = model.utterances[i], sp = model.speakers.get(u.speaker);
+      const cls = i === ui ? "now" : i < ui ? "past" : "";
+      html.push(`<div class="u ${cls}" data-t="${u.t}" style="--c:${sp?.color ?? "#fff"}"><span class="tag">${fmtTime(u.t)}</span><b>${sp?.name ?? u.speaker}</b>${u.text}</div>`);
+    }
+    $("#transcript").innerHTML = html.join("");
+  }
+  const node = model.segments[model.segmentAt(t)].node;
+  const label = model.labelAt(node, t);
+  if (node + label !== lastNode) {
+    lastNode = node + label;
+    $("#crumb").innerHTML = model.ancestors(node).reverse()
+      .map((id) => `<span style="--c:#${nodeColor(model, id).getHexString()}">${model.labelAt(id, t)}</span>`).join("<i>›</i>");
+  }
+}
+$("#transcript").onclick = (e) => { const u = e.target.closest(".u"); if (u) t = +u.dataset.t; };
+
+let prev = performance.now();
+function tick(now) {
+  const dt = (now - prev) / 1000;
+  prev = now;
+  if (model) {
+    if (playing && !scrubbing) {
+      t += dt * +$("#speed").value;
+      if (t >= model.duration) { t = model.duration; playing = false; $("#play").textContent = "▶"; }
+    }
+    t = Math.min(Math.max(0, t), model.duration);
+    viewer.setTime(t);
+    $("#playhead").style.left = `${(t / model.duration) * 100}%`;
+    $("#clock").textContent = `${fmtTime(t)} / ${fmtTime(model.duration)}`;
+    updateSide();
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+setLayout(S.layout);

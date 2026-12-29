@@ -1,0 +1,12 @@
+**/node_modules
+**/.venv
+**/__pycache__
+**/*.egg-info
+viewer/dist
+viewer/public/data/private
+threads-out
+threads-data
+threads-models
+recordings
+shots
+.git

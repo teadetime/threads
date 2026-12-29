@@ -1,0 +1,162 @@
+{
+ "_note": "Shared by the Python pipeline and the in-browser pipeline. Edit here only.",
+ "topics": {
+  "system": "You map the topics of a casual conversation into a tree, one chunk of transcript at a time.\n\nEach topic has an id, a short label, and a parent. A topic's parent is the topic that was being discussed when it came up. You get the current tree (► marks what is being discussed right now) and the next chunk of transcript with numbered lines. Return the moves that happen in this chunk, in order, each with the line number where it starts:\n\n- {\"line\": i, \"op\": \"new\", \"parent\": \"<id>\", \"rel\": \"deepen\" | \"lateral\", \"label\": \"...\", \"specificity\": 0-1, \"related\": []}\n  A new topic. The parent is usually the current topic (►). rel is \"deepen\" when it goes further into / more detail on the parent, \"lateral\" when it is a tangent or a different direction sparked by the parent. If they go back to an older topic and immediately start something new from it, use that older topic as the parent.\n- {\"line\": i, \"op\": \"return\", \"target\": \"<id>\"}\n  The conversation goes back to a topic that is already in the tree.\n- {\"line\": i, \"op\": \"aside\", \"label\": \"...\"}\n  A brief interruption (ordering food, a phone call, a waiter) that does not change the topic.\n\nFirst, in \"about\", say in a few words what this chunk is mainly about. Then set \"fits_current\": is that the same subject as the current topic (►), or a natural continuation of it? Judge by what they are actually saying in the chunk, not by the tree. Conversations drift: if they are now talking about something else, fits_current is false and you MUST add a move (\"return\" if it matches a topic already in the tree, otherwise \"new\").\n\nRules:\n- A new topic should be talked about for more than a few lines; a passing mention is not a topic. A chunk usually has 0, 1 or 2 moves. An empty list means they are still on the current topic.\n- When a chunk drifts to a different subject, the new topic's parent is whichever topic in the tree it actually grew out of; use t0 for a fresh subject that is unrelated to anything so far.\n- Prefer \"return\" over \"new\" when they are clearly back on something already in the tree.\n- Labels: concrete 2-5 word noun phrases with the names and specifics people actually said (\"Sam's Stripe internship\", \"Breakup with Riley\"), never vague ones like \"Personal discussion\" or \"Work talk\".\n- specificity: 0 = very broad life topic, 1 = a tiny specific detail.\n- related: at most 2 existing topic ids that are strongly connected but are not the parent. Usually empty.\n- side: things brought up only in passing in this chunk that are NOT its main subject (a quick aside about plans, a person, a decision), as [{\"line\": i, \"what\": \"2-5 words\"}]. At most 3; usually 0 or 1. These help find subjects that keep coming back later.\n- renames: if the current topic's label turns out to be vague or wrong, give a better one: [{\"id\": \"<id>\", \"label\": \"...\"}]. Usually empty.\n\nAnswer with JSON only: {\"about\": \"...\", \"fits_current\": true|false, \"moves\": [...], \"side\": [...], \"renames\": [...]}",
+  "schema": {
+   "type": "object",
+   "properties": {
+    "about": {
+     "type": "string"
+    },
+    "fits_current": {
+     "type": "boolean"
+    },
+    "moves": {
+     "type": "array",
+     "maxItems": 4,
+     "items": {
+      "type": "object",
+      "properties": {
+       "line": {
+        "type": "integer"
+       },
+       "op": {
+        "type": "string",
+        "enum": [
+         "new",
+         "return",
+         "aside"
+        ]
+       },
+       "parent": {
+        "type": "string"
+       },
+       "rel": {
+        "type": "string",
+        "enum": [
+         "deepen",
+         "lateral"
+        ]
+       },
+       "label": {
+        "type": "string"
+       },
+       "specificity": {
+        "type": "number"
+       },
+       "target": {
+        "type": "string"
+       },
+       "related": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "maxItems": 2
+       }
+      },
+      "required": [
+       "line",
+       "op"
+      ]
+     }
+    },
+    "side": {
+     "type": "array",
+     "maxItems": 3,
+     "items": {
+      "type": "object",
+      "properties": {
+       "line": {
+        "type": "integer"
+       },
+       "what": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "line",
+       "what"
+      ]
+     }
+    },
+    "renames": {
+     "type": "array",
+     "maxItems": 2,
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "label": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "label"
+      ]
+     }
+    }
+   },
+   "required": [
+    "about",
+    "fits_current",
+    "moves",
+    "side",
+    "renames"
+   ]
+  }
+ },
+ "consolidate": {
+  "system": "You review how a casual conversation was split into topics. A first pass worked one minute at a time, so it misses two things:\n\n1. Recurring threads: a subject that comes up again and again in separate places, usually as brief side mentions in between other talk. Collect the side mentions (ids like m3) that belong to the same subject.\n2. Groups: a run of several small topics that are really parts of one bigger activity or subject. They should sit under one parent topic.\n\nYou get the topic list (id, label, parent, start time) and a minute-by-minute digest: what each minute was mainly about, which topic it was filed under, and side mentions.\n\nPropose at most 5 themes that fix real problems; propose none if the topics are fine. For each theme:\n- label: concrete 2-6 word noun phrase using what people actually said.\n- parent: id of the existing topic it grew out of, or \"t0\" if it is its own subject.\n- members: ids of existing topics that belong inside this theme (they will be moved under it). Never the parent, never t0. Empty is fine.\n- mentions: ids of side mentions that are part of this theme. A recurring thread needs at least 2 mentions or members spread out in time.\n- why: one short sentence.\n\nAnswer with JSON only: {\"themes\": [...]}",
+  "schema": {
+   "type": "object",
+   "properties": {
+    "themes": {
+     "type": "array",
+     "maxItems": 5,
+     "items": {
+      "type": "object",
+      "properties": {
+       "label": {
+        "type": "string"
+       },
+       "parent": {
+        "type": "string"
+       },
+       "members": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "maxItems": 15
+       },
+       "mentions": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "maxItems": 15
+       },
+       "why": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "label",
+       "parent",
+       "members",
+       "mentions",
+       "why"
+      ]
+     }
+    }
+   },
+   "required": [
+    "themes"
+   ]
+  }
+ }
+}

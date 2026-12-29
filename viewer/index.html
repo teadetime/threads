@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Threads</title>
+  <!-- cross-origin isolation, so the CPU models can use every core (GitHub Pages can't set the headers) -->
+  <script src="./coi-serviceworker.js"></script>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <div id="app">
+    <div id="stage"></div>
+
+    <aside id="panel">
+      <h1>threads</h1>
+      <div class="row">
+        <select id="dataset"></select>
+        <button id="newbtn" title="process a new recording">+ New</button>
+      </div>
+      <div class="row small">
+        <label class="file">open file…<input id="file" type="file" accept=".json,audio/*,video/*" hidden /></label>
+        <button id="delbtn" title="delete the selected conversation">delete</button>
+        <span id="where"></span>
+      </div>
+      <div id="jobs"></div>
+      <div id="layouts" class="seg"></div>
+      <p id="blurb"></p>
+      <div id="controls"></div>
+      <button id="resetcam" class="wide">reset camera (r)</button>
+      <p class="keys">space play · ←/→ ±10s · 1–2 layouts · f follow · g future · r camera · h hide panels</p>
+    </aside>
+
+    <aside id="side">
+      <div id="crumb"></div>
+      <div id="speakers"></div>
+      <div id="transcript"></div>
+    </aside>
+
+    <footer id="bar">
+      <button id="play">▶</button>
+      <select id="speed">
+        <option value="1">1×</option><option value="5">5×</option><option value="15" selected>15×</option>
+        <option value="60">60×</option><option value="180">180×</option>
+      </select>
+      <span id="clock">0:00</span>
+      <div id="timeline"><canvas></canvas><div id="playhead"></div></div>
+    </footer>
+  </div>
+  <div id="drop">drop a recording or a .threads.json</div>
+  <dialog id="newdlg">
+    <form method="dialog" id="newform">
+      <h2>New conversation</h2>
+      <label>Recording <input type="file" name="file" accept="audio/*,video/*" required /></label>
+      <label>Title <input name="title" placeholder="e.g. Coffee with Sam" /></label>
+      <label>Names, most talkative first <input name="names" placeholder="Sam, Me" /></label>
+      <label>People talking <input name="speakers" type="number" min="1" max="8" value="2" /></label>
+      <details>
+        <summary>Only part of it</summary>
+        <label>Start (mm:ss) <input name="start" placeholder="0:00" /></label>
+        <label>Length (mm:ss) <input name="duration" placeholder="all" /></label>
+      </details>
+      <p class="note">Processed right here in this browser: the recording never leaves this device.
+        First use downloads ~1.5-2.7 GB of models (once). Fastest with WebGPU (Chrome/Edge);
+        without a usable GPU it runs on the CPU, more slowly.</p>
+      <details id="advanced">
+        <summary>Advanced</summary>
+        <fieldset>
+          <legend>Process on</legend>
+          <label><input type="radio" name="where" value="browser" /> this browser</label>
+          <label><input type="radio" name="where" value="server" /> my homelab server <small id="srvnote"></small></label>
+        </fieldset>
+        <label>Topic model (in this browser)
+          <select name="llm">
+            <option value="auto">Automatic: GPU if it works here, otherwise CPU</option>
+            <option value="gpu:standard">GPU, standard (Qwen3 4B, ~2.3 GB)</option>
+            <option value="gpu:light">GPU, light (Qwen3 1.7B, ~1 GB)</option>
+            <option value="cpu:light">CPU, light (Qwen3 1.7B, ~1.1 GB): works without a GPU, slower</option>
+            <option value="cpu:standard">CPU, standard (Qwen3 4B, ~2.4 GB): best topics, slowest</option>
+          </select>
+        </label>
+      </details>
+      <p id="newmsg"></p>
+      <menu>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="go" id="gobtn">Start</button>
+      </menu>
+    </form>
+  </dialog>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
