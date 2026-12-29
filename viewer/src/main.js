@@ -1,7 +1,7 @@
 import { buildModel } from "./model.js";
 import { LAYOUTS } from "./layouts.js";
 import { Viewer, nodeColor, fmtTime } from "./scene.js";
-import { server, detectServer, serverJobs, serverResult, serverDelete, serverUpload, local, devFiles, demoFiles } from "./library.js";
+import { server, detectServer, serverJobs, serverResult, serverDelete, serverUpload, serverSaveResult, local, devFiles, demoFiles } from "./library.js";
 
 const $ = (s) => document.querySelector(s);
 
@@ -137,7 +137,7 @@ async function refreshLibrary(select) {
     for (const [value, text] of items) g.appendChild(new Option(text, value));
     ds.appendChild(g);
   };
-  group("Homelab", srv.filter((j) => j.status === "done").map((j) => [`server:${j.id}`, j.title]));
+  group("My server", srv.filter((j) => j.status === "done").map((j) => [`server:${j.id}`, j.title]));
   group("This browser", loc.map((c) => [`local:${c.id}`, c.title]));
   group("Dev files", dev.map((f) => [`url:${f}`, f.split("/").pop().replace(".threads.json", "")]));
   group("Demos", demo.map((f) => [`url:${f}`, f.split("/").pop().replace(".threads.json", "")]));
@@ -147,8 +147,9 @@ async function refreshLibrary(select) {
 }
 function updateWhere() {
   const v = ds.value || "";
-  $("#where").textContent = v.startsWith("server:") ? "on homelab" : v.startsWith("local:") ? "in this browser" : "";
+  $("#where").textContent = v.startsWith("server:") ? "on my server" : v.startsWith("local:") ? "in this browser" : "";
   $("#delbtn").disabled = !(v.startsWith("server:") || v.startsWith("local:"));
+  $("#upbtn").hidden = !(server.available && v.startsWith("local:"));
 }
 async function openSelected() {
   const v = ds.value;
@@ -160,6 +161,22 @@ async function openSelected() {
   else loadUrl(id);
 }
 ds.onchange = openSelected;
+// Move a conversation from this browser to the server (then it's on every device).
+$("#upbtn").onclick = async () => {
+  const v = ds.value;
+  if (!v.startsWith("local:")) return;
+  $("#upbtn").disabled = true;
+  try {
+    const job = await serverSaveResult(await local.get(v.slice(6)), ds.selectedOptions[0]?.text);
+    await local.remove(v.slice(6));
+    await refreshLibrary(`server:${job.id}`);
+    openSelected();
+  } catch (err) {
+    alert(`Upload failed: ${err.message}`);
+  } finally {
+    $("#upbtn").disabled = false;
+  }
+};
 $("#delbtn").onclick = async () => {
   const v = ds.value, label = ds.selectedOptions[0]?.text;
   if (!confirm(`Delete "${label}"? ${v.startsWith("server:") ? "This removes the recording and all results from the server." : "This removes it from this browser."}`)) return;
@@ -173,14 +190,14 @@ $("#delbtn").onclick = async () => {
 const browserJobs = new Map();
 function renderJobs() {
   const active = [
-    ...jobs.filter((j) => j.status !== "done").map((j) => ({ ...j, where: "homelab" })),
+    ...jobs.filter((j) => j.status !== "done").map((j) => ({ ...j, where: "my server" })),
     ...browserJobs.values(),
   ];
   $("#jobs").innerHTML = active.map((j) => `
     <div class="job ${j.status === "error" ? "error" : ""}" data-id="${j.id}" data-where="${j.where}">
       <div class="t"><b>${j.title}</b><span>${j.where} · ${j.status === "queued" ? "queued" : j.status === "error" ? "failed" : j.stage}</span></div>
       <div class="bar"><i style="width:${(100 * (j.status === "error" ? 1 : j.progress || 0)).toFixed(1)}%"></i></div>
-      <div class="m">${j.status === "error" ? j.error : j.message || ""}${j.status === "error" && j.where === "homelab" ? ` · <a href="#" data-del="${j.id}">remove</a>` : ""}</div>
+      <div class="m">${j.status === "error" ? j.error : j.message || ""}${j.status === "error" && j.where === "my server" ? ` · <a href="#" data-del="${j.id}">remove</a>` : ""}</div>
     </div>`).join("");
 }
 $("#jobs").onclick = async (e) => {
@@ -208,9 +225,12 @@ function openNew(file) {
   // Processing in this browser is the default; a homelab server is an advanced
   // option, remembered once chosen.
   const srv = form.querySelector('input[value="server"]');
-  srv.disabled = !server.available;
-  $("#srvnote").textContent = server.available ? "(connected)" : "(not connected: open the viewer from your threads server to use it)";
-  const useServer = server.available && localStorage.getItem("threads.where") === "server";
+  const canProcess = server.available && server.info?.processing !== false;
+  srv.disabled = !canProcess;
+  $("#srvnote").textContent = !server.available ? "(not connected: open the viewer from your threads server to use it)"
+    : canProcess ? "(connected)" : "(this server only stores results)";
+  $("#tosrvrow").hidden = !server.available;
+  const useServer = canProcess && localStorage.getItem("threads.where") === "server";
   (useServer ? srv : form.querySelector('input[value="browser"]')).checked = true;
   $("#advanced").open = useServer;
   const llm = localStorage.getItem("threads.llm");
@@ -239,7 +259,10 @@ form.onsubmit = async (e) => {
   const where = form.where.value;
   localStorage.setItem("threads.where", where);
   localStorage.setItem("threads.llm", form.llm.value);
-  if (where === "browser") opts.llm = form.llm.value;
+  if (where === "browser") {
+    opts.llm = form.llm.value;
+    opts.saveToServer = server.available && form.tosrv.checked;
+  }
   if (where === "server") {
     $("#gobtn").disabled = true;
     try {
@@ -270,9 +293,17 @@ async function processInBrowser(file, opts) {
       Object.assign(job, { stage, progress: frac, message });
       renderJobs();
     });
-    const lid = await local.put(log, opts.title);
     browserJobs.delete(id);
-    await refreshLibrary(`local:${lid}`);
+    let select;
+    if (opts.saveToServer) {
+      try {
+        select = `server:${(await serverSaveResult(log, opts.title)).id}`;
+      } catch (err) {
+        alert(`Couldn't save to your server (${err.message}); kept it in this browser instead.`);
+      }
+    }
+    if (!select) select = `local:${await local.put(log, opts.title)}`;
+    await refreshLibrary(select);
     openSelected();
   } catch (err) {
     console.error(err);

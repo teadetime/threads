@@ -21,6 +21,7 @@
       <div class="row small">
         <label class="file">open file…<input id="file" type="file" accept=".json,audio/*,video/*" hidden /></label>
         <button id="delbtn" title="delete the selected conversation">delete</button>
+        <button id="upbtn" title="copy this conversation (transcript and topics, not audio) to your server" hidden>upload to my server</button>
         <span id="where"></span>
       </div>
       <div id="jobs"></div>
@@ -63,6 +64,8 @@
       <p class="note">Processed right here in this browser: the recording never leaves this device.
         First use downloads ~1.5-2.7 GB of models (once). Fastest with WebGPU (Chrome/Edge);
         without a usable GPU it runs on the CPU, more slowly.</p>
+      <label class="check" id="tosrvrow" hidden><input type="checkbox" name="tosrv" checked />
+        Save the result to my server <small>(only the transcript and topics are sent, never the recording)</small></label>
       <details id="advanced">
         <summary>Advanced</summary>
         <fieldset>

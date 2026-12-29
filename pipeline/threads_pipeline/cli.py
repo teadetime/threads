@@ -2,6 +2,7 @@
 
     threads process talk.mp3 --duration 15:00 --names "Sam,Me" --viewer ../viewer
     threads serve --data ./data          # homelab: upload page + job queue + viewer
+    threads upload talk.threads.json --server https://threads.example.com
 
 Each stage caches its output in the work directory, so re-running only redoes
 what's missing (or what you ask for with --redo).
@@ -10,7 +11,9 @@ what's missing (or what you ask for with --redo).
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -40,6 +43,36 @@ def publish(log: dict, name: str, viewer: Path) -> Path:
         names.append(out.name)
     idx.write_text(json.dumps(names))
     return out
+
+
+def upload(log: dict, server: str, title: str | None = None, user: str | None = None) -> dict:
+    """Send a finished conversation to a `threads serve` server (only the result, never audio).
+
+    Login: --user / THREADS_USER, password from THREADS_PASSWORD or a prompt. Behind
+    Cloudflare Access, also set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET (a
+    service token).
+    """
+    import requests
+
+    user = user or os.environ.get("THREADS_USER")
+    password = os.environ.get("THREADS_PASSWORD") if user else None
+    if user and not password:
+        password = getpass.getpass(f"password for {user} at {server}: ")
+    headers = {"content-type": "application/json"}
+    if os.environ.get("CF_ACCESS_CLIENT_ID"):
+        headers["CF-Access-Client-Id"] = os.environ["CF_ACCESS_CLIENT_ID"]
+        headers["CF-Access-Client-Secret"] = os.environ.get("CF_ACCESS_CLIENT_SECRET", "")
+    r = requests.post(server.rstrip("/") + "/api/conversations", params={"title": title} if title else None,
+                      data=json.dumps(log), headers=headers, auth=(user, password) if user else None,
+                      timeout=120, allow_redirects=False)
+    if r.status_code == 401:
+        raise SystemExit("upload refused: wrong or missing login (--user, THREADS_USER / THREADS_PASSWORD)")
+    if r.is_redirect or "text/html" in r.headers.get("content-type", ""):
+        raise SystemExit("upload got a login page instead of the server: if Cloudflare Access is in front, "
+                         "set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET (a service token)")
+    if r.status_code >= 300:
+        raise SystemExit(f"upload failed: HTTP {r.status_code} {r.text[:200]}")
+    return r.json()
 
 
 def add_pipeline_args(p: argparse.ArgumentParser) -> None:
@@ -81,6 +114,14 @@ def cmd_process(a: argparse.Namespace) -> None:
     print(f"finished in {(time.time() - t) / 60:.1f} min -> {work / (name + '.threads.json')}")
     if a.viewer:
         print(f"published to viewer: {publish(log, name, Path(a.viewer).expanduser())}")
+    if a.upload:
+        print(f"uploaded to {a.upload}: {upload(log, a.upload, a.title, a.user)['title']}")
+
+
+def cmd_upload(a: argparse.Namespace) -> None:
+    for f in a.files:
+        log = json.loads(Path(f).expanduser().read_text())
+        print(f"{f} -> {a.server}: {upload(log, a.server, a.title, a.user)['title']}")
 
 
 def cmd_serve(a: argparse.Namespace) -> None:
@@ -117,13 +158,24 @@ def main(argv: list[str] | None = None) -> None:
     add_pipeline_args(pr)
     pr.add_argument("--redo", nargs="*", choices=STAGES)
     pr.add_argument("--viewer", help="path to the viewer folder; publishes the result into it")
+    pr.add_argument("--upload", metavar="SERVER", help="also upload the result to a threads server, e.g. https://threads.example.com")
+    pr.add_argument("--user", help="login for --upload (default THREADS_USER)")
     pr.set_defaults(fn=cmd_process)
+
+    up = sub.add_parser("upload", help="send finished .threads.json files to a threads server")
+    up.add_argument("files", nargs="+")
+    up.add_argument("--server", required=True, help="e.g. https://threads.example.com")
+    up.add_argument("--title", help="title (default: the file's own)")
+    up.add_argument("--user", help="login (default THREADS_USER; password from THREADS_PASSWORD or a prompt)")
+    up.set_defaults(fn=cmd_upload)
 
     sv = sub.add_parser("serve", help="homelab server: upload page, job queue, viewer")
     sv.add_argument("--data", default="./threads-data", help="where uploads, work dirs and results live")
     sv.add_argument("--host", default="0.0.0.0")
     sv.add_argument("--port", type=int, default=8080)
     sv.add_argument("--viewer-dist", help="built viewer (viewer/dist); default: bundled or ../viewer/dist")
+    sv.add_argument("--library-only", action="store_true",
+                    help="store and show uploaded results only: no models, no processing (needs a login)")
     add_pipeline_args(sv)
     sv.set_defaults(fn=cmd_serve)
 

@@ -1,0 +1,21 @@
+# Library-only threads server for a public host (Caddy + Cloudflare in front).
+# Stores and shows conversations processed elsewhere; runs no models.
+#
+#   printf 'THREADS_USER=me\nTHREADS_PASSWORD=%s\n' "$(openssl rand -base64 24)" > .env
+#   docker compose -f docker-compose.library.yml up -d --build
+#
+# Then point Caddy at 127.0.0.1:8080 (see README, "Your own server").
+services:
+  threads:
+    build:
+      context: .
+      target: library
+    image: threads-library:latest
+    ports:
+      - "127.0.0.1:8080:8080"   # only the proxy on this host can reach it
+    volumes:
+      - ./threads-data:/data    # conversations (private: back it up)
+    environment:
+      THREADS_USER: ${THREADS_USER:?set THREADS_USER in .env}
+      THREADS_PASSWORD: ${THREADS_PASSWORD:?set THREADS_PASSWORD in .env}
+    restart: unless-stopped

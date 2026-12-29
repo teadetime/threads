@@ -40,6 +40,16 @@ export function serverUpload(file, fields, onProgress) {
   });
 }
 
+// A finished conversation (processed in this browser) to the server's library.
+// Only the result is sent: transcript, speakers, topics; never the audio.
+export async function serverSaveResult(log, title) {
+  const r = await fetch(`api/conversations${title ? `?title=${encodeURIComponent(title)}` : ""}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(log),
+  });
+  if (!r.ok) throw new Error((await r.text().catch(() => "")) || `HTTP ${r.status}`);
+  return r.json();
+}
+
 // --- this browser (IndexedDB) ---------------------------------------------------
 let dbp;
 const db = () =>
