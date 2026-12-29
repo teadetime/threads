@@ -1,7 +1,9 @@
 import { buildModel } from "./model.js";
 import { LAYOUTS } from "./layouts.js";
 import { Viewer, nodeColor, fmtTime } from "./scene.js";
-import { server, detectServer, serverJobs, serverResult, serverDelete, serverUpload, serverSaveResult, local, devFiles, demoFiles } from "./library.js";
+// Conversation files can come from anyone: never let their text become markup.
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+import { server, detectServer, serverJobs, serverResult, serverDelete, serverPatch, serverUpload, serverSaveResult, local, devFiles, demoFiles } from "./library.js";
 
 const $ = (s) => document.querySelector(s);
 
@@ -112,16 +114,87 @@ $("#resetcam").onclick = () => viewer.resetCamera();
 // Library: homelab server jobs, this browser (IndexedDB), dev files, demos.
 // ---------------------------------------------------------------------------
 async function loadUrl(url) { loadLog(await (await fetch(url)).json()); }
+let current = { key: "", log: null }; // the open conversation and where it lives
 function loadLog(log) {
+  current.log = log;
   model = buildModel(log);
   t = +(HASH.get("t") ?? 0);
   playing = false;
   $("#play").textContent = "▶";
-  $("#speakers").innerHTML = model.meta.speakers.map((s) => `<span style="--c:${s.color}">${s.name}</span>`).join("");
+  editingSpeakers = false;
+  renderSpeakers();
   lastU = -1;
   lastNode = null;
   rebuild({ resetCamera: true });
+  updateWhere();
 }
+
+// --- speaker names: rename, then save wherever the conversation lives ------------
+let editingSpeakers = false;
+function renderSpeakers() {
+  const sp = model?.meta.speakers || [];
+  $("#speakers").innerHTML = sp.map((s) => `<span style="--c:${esc(s.color)}">${esc(s.name)}</span>`).join("")
+    + (sp.length && !editingSpeakers ? `<button class="rename" title="change the speakers' names">rename</button>` : "");
+  const ed = $("#spkedit");
+  ed.hidden = !editingSpeakers;
+  if (!editingSpeakers) return;
+  ed.innerHTML = sp.map((s, i) => `<label style="--c:${esc(s.color)}"><i></i><input data-i="${i}" value="${esc(s.name)}" maxlength="60" /></label>`).join("")
+    + `<small>${saveNote()}</small><div class="row"><button data-act="cancel">cancel</button><button class="primary" data-act="save">save names</button></div>`;
+  ed.querySelector("input")?.focus();
+}
+const saveNote = () => current.key.startsWith("server:") ? "saved on your server"
+  : current.key.startsWith("local:") ? "saved in this browser" : "a renamed copy is saved in this browser";
+$("#speakers").onclick = (e) => { if (e.target.closest(".rename")) { editingSpeakers = true; renderSpeakers(); } };
+$("#spkedit").onkeydown = (e) => { if (e.key === "Enter") saveSpeakers(); if (e.key === "Escape") { editingSpeakers = false; renderSpeakers(); } };
+$("#spkedit").onclick = (e) => {
+  const act = e.target.dataset?.act;
+  if (act === "cancel") { editingSpeakers = false; renderSpeakers(); }
+  if (act === "save") saveSpeakers();
+};
+async function saveSpeakers() {
+  const log = current.log;
+  const names = [...$("#spkedit").querySelectorAll("input")].map((el) => el.value.trim());
+  log.meta.speakers.forEach((s, i) => { if (names[i]) s.name = names[i]; });
+  editingSpeakers = false;
+  model = buildModel(log); // names feed the transcript and the speaker colours' legend
+  lastU = -1;
+  renderSpeakers();
+  rebuild();
+  try {
+    const [kind, id] = [current.key.slice(0, current.key.indexOf(":")), current.key.slice(current.key.indexOf(":") + 1)];
+    if (kind === "server") await serverPatch(id, { names: log.meta.speakers.map((s) => s.name) });
+    else if (kind === "local") await local.update(id, log);
+    else { // a demo or dev file can't be changed in place: keep a renamed copy here
+      const lid = await local.put(log, log.meta?.title);
+      await refreshLibrary(`local:${lid}`);
+      current.key = `local:${lid}`;
+      updateWhere();
+    }
+  } catch (err) {
+    alert(`Couldn't save the names (${err.message}). Use "download" to keep a copy.`);
+  }
+}
+
+// --- download the open conversation (with any renames) as a .threads.json --------
+$("#dlbtn").onclick = () => {
+  if (!current.log) return;
+  const name = (current.log.meta?.title || "conversation").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-") || "conversation";
+  const a = Object.assign(document.createElement("a"), {
+    href: URL.createObjectURL(new Blob([JSON.stringify(current.log)], { type: "application/json" })),
+    download: `${name}.threads.json`,
+  });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+// --- display settings live behind the gear ----------------------------------------
+function showSettings(open) {
+  $("#settings").hidden = !open;
+  $("#gear").setAttribute("aria-expanded", String(open));
+  localStorage.setItem("threads.settingsOpen", open ? "1" : "");
+}
+$("#gear").onclick = () => showSettings($("#settings").hidden);
+showSettings(!!localStorage.getItem("threads.settingsOpen"));
 
 const ds = $("#dataset");
 let jobs = [];
@@ -150,12 +223,14 @@ function updateWhere() {
   $("#where").textContent = v.startsWith("server:") ? "on my server" : v.startsWith("local:") ? "in this browser" : "";
   $("#delbtn").disabled = !(v.startsWith("server:") || v.startsWith("local:"));
   $("#upbtn").hidden = !(server.available && v.startsWith("local:"));
+  $("#dlbtn").disabled = !current.log;
 }
 async function openSelected() {
   const v = ds.value;
   if (!v) return;
   updateWhere();
   const [kind, id] = [v.slice(0, v.indexOf(":")), v.slice(v.indexOf(":") + 1)];
+  current.key = v;
   if (kind === "server") loadLog(await serverResult(id));
   else if (kind === "local") loadLog(await local.get(id));
   else loadUrl(id);
@@ -195,9 +270,9 @@ function renderJobs() {
   ];
   $("#jobs").innerHTML = active.map((j) => `
     <div class="job ${j.status === "error" ? "error" : ""}" data-id="${j.id}" data-where="${j.where}">
-      <div class="t"><b>${j.title}</b><span>${j.where} · ${j.status === "queued" ? "queued" : j.status === "error" ? "failed" : j.stage}</span></div>
+      <div class="t"><b>${esc(j.title)}</b><span>${j.where} · ${j.status === "queued" ? "queued" : j.status === "error" ? "failed" : j.stage}</span></div>
       <div class="bar"><i style="width:${(100 * (j.status === "error" ? 1 : j.progress || 0)).toFixed(1)}%"></i></div>
-      <div class="m">${j.status === "error" ? j.error : j.message || ""}${j.status === "error" && j.where === "my server" ? ` · <a href="#" data-del="${j.id}">remove</a>` : ""}</div>
+      <div class="m">${esc(j.status === "error" ? j.error : j.message || "")}${j.status === "error" && j.where === "my server" ? ` · <a href="#" data-del="${j.id}">remove</a>` : ""}</div>
     </div>`).join("");
 }
 $("#jobs").onclick = async (e) => {
@@ -414,7 +489,7 @@ function updateSide() {
     for (let i = from; i < to; i++) {
       const u = model.utterances[i], sp = model.speakers.get(u.speaker);
       const cls = i === ui ? "now" : i < ui ? "past" : "";
-      html.push(`<div class="u ${cls}" data-t="${u.t}" style="--c:${sp?.color ?? "#fff"}"><span class="tag">${fmtTime(u.t)}</span><b>${sp?.name ?? u.speaker}</b>${u.text}</div>`);
+      html.push(`<div class="u ${cls}" data-t="${+u.t}" style="--c:${esc(sp?.color ?? "#fff")}"><span class="tag">${fmtTime(u.t)}</span><b>${esc(sp?.name ?? u.speaker)}</b>${esc(u.text)}</div>`);
     }
     $("#transcript").innerHTML = html.join("");
   }
@@ -423,7 +498,7 @@ function updateSide() {
   if (node + label !== lastNode) {
     lastNode = node + label;
     $("#crumb").innerHTML = model.ancestors(node).reverse()
-      .map((id) => `<span style="--c:#${nodeColor(model, id).getHexString()}">${model.labelAt(id, t)}</span>`).join("<i>›</i>");
+      .map((id) => `<span style="--c:#${nodeColor(model, id).getHexString()}">${esc(model.labelAt(id, t))}</span>`).join("<i>›</i>");
   }
 }
 $("#transcript").onclick = (e) => { const u = e.target.closest(".u"); if (u) t = +u.dataset.t; };

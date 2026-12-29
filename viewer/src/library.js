@@ -74,6 +74,11 @@ export const local = {
     const id = crypto.randomUUID().slice(0, 12);
     return tx("readwrite", (s) => s.put({ id, title: title || log.meta?.title || "conversation", created: Date.now(), log })).then(() => id);
   },
+  update: async (id, log) => {
+    const rec = await tx("readonly", (s) => s.get(id));
+    if (!rec) throw new Error("not in this browser any more");
+    return tx("readwrite", (s) => s.put({ ...rec, log, title: log.meta?.title || rec.title }));
+  },
   remove: (id) => tx("readwrite", (s) => s.delete(id)),
 };
 

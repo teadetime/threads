@@ -13,28 +13,46 @@
     <div id="stage"></div>
 
     <aside id="panel">
-      <h1>threads</h1>
-      <div class="row">
-        <select id="dataset"></select>
-        <button id="newbtn" title="process a new recording">+ New</button>
-      </div>
+      <header class="head">
+        <h1>threads</h1>
+        <button id="gear" class="icon" title="display settings" aria-label="display settings" aria-expanded="false" aria-controls="settings">⚙</button>
+      </header>
+
+      <div class="row"><select id="dataset" aria-label="conversation"></select></div>
       <div class="row small">
-        <label class="file">open file…<input id="file" type="file" accept=".json,audio/*,video/*" hidden /></label>
+        <button id="dlbtn" title="save this conversation as a .threads.json file">download</button>
         <button id="delbtn" title="delete the selected conversation">delete</button>
         <button id="upbtn" title="copy this conversation (transcript and topics, not audio) to your server" hidden>upload to my server</button>
         <span id="where"></span>
       </div>
+
+      <button id="newbtn" class="primary wide" title="turn a recording into a conversation tree">Process a new recording…</button>
+      <p class="hint">audio or video: mp3, m4a, wav, ogg, flac, webm, mp4</p>
+
+      <label class="dropzone" title="open a .threads.json file">
+        <input id="file" type="file" accept=".json,application/json" hidden />
+        <b>Open a saved conversation</b>
+        <span>a <code>.threads.json</code> file: click to choose, or drag it onto the page</span>
+      </label>
+
       <div id="jobs"></div>
-      <div id="layouts" class="seg"></div>
-      <p id="blurb"></p>
-      <div id="controls"></div>
-      <button id="resetcam" class="wide">reset camera (r)</button>
-      <p class="keys">space play · ←/→ ±10s · 1–2 layouts · f follow · g future · r camera · h hide panels</p>
+
+      <section id="settings" hidden>
+        <h2>Display</h2>
+        <div id="layouts" class="seg"></div>
+        <p id="blurb"></p>
+        <div id="controls"></div>
+        <button id="resetcam" class="wide">reset camera (r)</button>
+        <p class="keys">space play · ←/→ ±10s · 1–2 layouts · f follow · g future · r camera · h hide panels</p>
+      </section>
+
+      <p class="credit">made by <a href="https://github.com/teadetime/threads" target="_blank" rel="noopener">teadetime</a></p>
     </aside>
 
     <aside id="side">
       <div id="crumb"></div>
       <div id="speakers"></div>
+      <div id="spkedit" hidden></div>
       <div id="transcript"></div>
     </aside>
 
@@ -48,7 +66,7 @@
       <div id="timeline"><canvas></canvas><div id="playhead"></div></div>
     </footer>
   </div>
-  <div id="drop">drop a recording or a .threads.json</div>
+  <div id="drop"><div><b>Drop to open</b><span>a .threads.json conversation opens right away · a recording opens “Process a new recording”</span></div></div>
   <dialog id="newdlg">
     <form method="dialog" id="newform">
       <h2>New conversation</h2>
