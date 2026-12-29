@@ -5,8 +5,8 @@
 
 Library-only mode runs no models: conversations are processed elsewhere (in a
 browser, or `threads process` on a laptop) and uploaded as finished
-.threads.json results. Meant for a small server on the open internet (behind
-Caddy / Cloudflare), so it refuses to start without a login.
+.threads.json results. It may sit behind a reverse proxy, so it refuses to start
+without a login.
 
 Layout under --data:
     jobs/<id>/job.json            status, options, progress
@@ -174,7 +174,7 @@ def serve(a) -> None:
     app = FastAPI(title="threads")
 
     # Slow down password guessing: after 10 failed logins from one address in
-    # 10 minutes, refuse it for the rest of the window. Behind Caddy/Cloudflare the
+    # 10 minutes, refuse it for the rest of the window. Behind a reverse proxy the
     # client address arrives in a header; bind the port to localhost so only the
     # proxy can set it.
     failures: dict[str, collections.deque] = collections.defaultdict(collections.deque)

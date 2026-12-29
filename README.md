@@ -58,45 +58,24 @@ docker compose up -d --build          # first build compiles llama.cpp: ~10-20 m
 - Speed on an i5-9500T-class CPU: expect roughly 1.5-2x the recording length
   (a 3 h conversation is an overnight job).
 
-### Your own server (library only)
+### Library-only server
 
-A small server on the open internet that stores your conversations and serves the
-viewer, but runs no models: you process on your own devices (in the browser, or
-`threads process` on a laptop) and send it only the finished result (transcript,
-speakers, topics; never the recording).
+A server that stores conversations and serves the viewer but runs no models: you
+process on your own devices (in the browser, or `threads process` on a laptop) and
+send it only the finished result (transcript, speakers, topics; never the recording).
 
 ```sh
 printf 'THREADS_USER=me\nTHREADS_PASSWORD=%s\n' "$(openssl rand -base64 24)" > .env
-docker compose -f docker-compose.library.yml up -d --build    # listens on 127.0.0.1:8080
+docker compose -f docker-compose.library.yml up -d --build    # 127.0.0.1:8080
 ```
 
-Caddy (HTTPS, in front of it):
-
-```
-threads.example.com {
-	reverse_proxy 127.0.0.1:8080
-}
-```
-
-If Caddy runs in Docker too, put both on one Docker network and proxy to
-`threads:8080` instead (and drop the `127.0.0.1:8080` port mapping).
-
-Cloudflare: proxy the DNS record (orange cloud) with SSL mode "Full (strict)". For a
-second lock, add a free Cloudflare Access application for the hostname (email or
-Google login before anyone reaches the server). The server already sends
-`Cache-Control: no-store` for conversation data so Cloudflare never caches it.
-
-Using it:
-- Open `https://threads.example.com`, log in, "+ New": the recording is processed in
-  your browser and saved to the server ("Save the result to my server").
-  Conversations already in a browser have an "upload to my server" button.
-- From a laptop at native speed:
-  `THREADS_USER=me threads process talk.mp3 --names "Sam, Me" --upload https://threads.example.com`
-  (password from `THREADS_PASSWORD` or a prompt), or `threads upload *.threads.json --server …`.
-  Behind Cloudflare Access, also set `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`
-  (an Access service token).
-- The server refuses to start without a login, and refuses an address for 10 minutes
-  after 10 wrong passwords.
+- In the viewer opened from that server, "+ New" saves results there ("Save the result
+  to my server"); conversations already in a browser get an "upload to my server" button.
+- From a laptop: `threads process talk.mp3 --upload http://<server>:8080`, or
+  `threads upload *.threads.json --server …` (login from `THREADS_USER` /
+  `THREADS_PASSWORD`, or a prompt).
+- It refuses to start without a login. Keep it on your own network or VPN: these are
+  transcripts of private conversations.
 
 ### CLI
 

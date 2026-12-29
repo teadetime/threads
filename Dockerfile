@@ -23,7 +23,7 @@ RUN pip wheel --no-cache-dir -w /wheels "/src/pipeline[llm,server]"
 
 # --- library-only server: stores and shows results, runs no models -----------------
 #   docker compose -f docker-compose.library.yml up -d --build
-# For a small public box: conversations are processed elsewhere (browser or
+# For a small box: conversations are processed elsewhere (browser or
 # `threads process --upload`) and only the finished results are sent here.
 FROM python:3.11-slim-bookworm AS library
 COPY pipeline/ /src/pipeline/
