@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -75,14 +78,56 @@ class Tree:
         return "\n".join(lines)
 
 
+def _fingerprint(utts: list[dict], speakers: dict[str, str], window_s: float, model_id: str) -> str:
+    """What the saved answers depend on: change any of it and they no longer apply."""
+    h = hashlib.sha256(json.dumps([utts, speakers, window_s, model_id, SYSTEM, SCHEMA],
+                                  sort_keys=True, default=str).encode())
+    return h.hexdigest()[:16]
+
+
+def _load_checkpoint(path: Path | None, fp: str) -> list[dict]:
+    """The model's answers for the windows already done, if they were for this input."""
+    if not path or not path.exists():
+        return []
+    lines = path.read_text().splitlines()
+    try:
+        if not lines or json.loads(lines[0]).get("fingerprint") != fp:
+            return []
+        out = []
+        for ln in lines[1:]:
+            try:
+                out.append(json.loads(ln)["res"])
+            except (json.JSONDecodeError, KeyError):
+                break  # a line cut off by a crash: redo from there
+        return out
+    except json.JSONDecodeError:
+        return []
+
+
 def track(utts: list[dict], llm: LLM, speakers: dict[str, str], window_s: float = 60.0,
-          debug_path: Path | None = None) -> tuple[list[dict], list[dict]]:
+          debug_path: Path | None = None, checkpoint: Path | None = None,
+          model_id: str = "") -> tuple[list[dict], list[dict]]:
     """Returns (events, digest). The digest is one compact entry per window
-    (what it was about, which topic, side mentions) for the second pass."""
+    (what it was about, which topic, side mentions) for the second pass.
+
+    With `checkpoint`, every window's answer is saved as it arrives; a re-run
+    replays the saved answers (no model calls) and carries on from the first
+    window without one. Replaying gives exactly the tree the first run built."""
     tree = Tree()
     wins = windows(utts, window_s)
     digest: list[dict] = []
-    dbg = open(debug_path, "w") if debug_path else None
+    fp = _fingerprint(utts, speakers, window_s, model_id)
+    saved = _load_checkpoint(checkpoint, fp)
+    if saved:
+        print(f"  topics: resuming after {len(saved)}/{len(wins)} saved windows", file=sys.stderr)
+    ck = None
+    if checkpoint:
+        ck = open(checkpoint, "w")  # rewritten: keeps only lines that parse
+        ck.write(json.dumps({"fingerprint": fp, "windows": len(wins)}) + "\n")
+        for r in saved:
+            ck.write(json.dumps({"res": r}) + "\n")
+        ck.flush()
+    dbg = open(debug_path, "a" if saved else "w") if debug_path else None
     prev_tail: list[dict] = []
     t0 = time.time()
     for wi, win in enumerate(wins):
@@ -92,7 +137,15 @@ def track(utts: list[dict], llm: LLM, speakers: dict[str, str], window_s: float 
         user = f"Topic tree (► = current):\n{tree.render()}\n\nJust before this chunk:\n{ctx}\n\nChunk ({fmt(win[0]['t'])}-{fmt(win[-1]['t_end'])}):\n{chunk}"
         if len(tree.order) == 1:
             user += "\n\nThe tree is empty: start with a \"new\" topic under t0 at line 0."
-        res, raw = llm.json(SYSTEM, user, SCHEMA)
+        replay = wi < len(saved)
+        if replay:
+            res, raw = copy.deepcopy(saved[wi]), None
+        else:
+            res, raw = llm.json(SYSTEM, user, SCHEMA)
+            if ck:
+                ck.write(json.dumps({"res": res}) + "\n")  # before apply(), which edits res
+                ck.flush()
+                os.fsync(ck.fileno())
         applied = apply(tree, win, res)
         side = []
         for m in res.get("side") or []:
@@ -102,15 +155,22 @@ def track(utts: list[dict], llm: LLM, speakers: dict[str, str], window_s: float 
                              "t": u["t"], "t_end": u["t_end"], "speaker": u["speaker"]})
         digest.append({"t": win[0]["t"], "t_end": win[-1]["t_end"], "about": (res.get("about") or "").strip(),
                        "topic": tree.current, "side": side})
-        if dbg:
+        if dbg and not replay:
             dbg.write(json.dumps({"window": wi, "t": win[0]["t"], "about": res.get("about"), "fits": res.get("fits_current"),
                                   "response": raw, "applied": applied}) + "\n")
             dbg.flush()
-        progress.report("topics", wi + 1, len(wins), t0, f"({len(tree.order)} topics)")
+        if not replay:  # time estimate from this run's windows only (replays are instant)
+            n = len(saved)
+            progress.report("topics", wi + 1 - n, len(wins) - n, t0,
+                            f"(window {wi + 1}/{len(wins)}, {len(tree.order)} topics)")
+        else:
+            t0 = time.time()
         prev_tail = win[-4:]
     progress.done()
     if dbg:
         dbg.close()
+    if ck:
+        ck.close()
     return tree.events, digest
 
 

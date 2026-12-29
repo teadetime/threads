@@ -1,7 +1,9 @@
 """The whole pipeline as one function, used by both the CLI and the server.
 
 Every stage caches its output in `work`, so re-running only redoes what's
-missing (or what's listed in `redo`).
+missing (or what's listed in `redo`). The two long stages also save as they
+go (transcript_progress.jsonl, topics_progress.jsonl), so an interrupted run
+on a long recording picks up mid-stage instead of starting the stage over.
 """
 
 from __future__ import annotations
@@ -73,7 +75,11 @@ def run(audio_path: str | Path, work: str | Path, o: Options) -> dict:
 
     if not f_tr.exists() or "transcribe" in redo:
         progress.stage("transcribe", f"whisper '{o.whisper}'")
-        _save(f_tr, transcribe(audio(), model=o.whisper, language=o.language, beam=o.beam))
+        f_tck = work / "transcript_progress.jsonl"  # segments so far: a re-run resumes
+        if "transcribe" in redo:
+            f_tck.unlink(missing_ok=True)
+        _save(f_tr, transcribe(audio(), model=o.whisper, language=o.language, beam=o.beam, checkpoint=f_tck))
+        f_tck.unlink(missing_ok=True)
     if not f_sp.exists() or "speakers" in redo:
         if o.speakers == 1:
             _save(f_sp, [])
@@ -104,9 +110,14 @@ def run(audio_path: str | Path, work: str | Path, o: Options) -> dict:
         from .topics import track
 
         progress.stage("topics", "minute by minute")
-        events, digest = track(utts, get_llm(), speakers, window_s=o.window, debug_path=work / "topics_debug.jsonl")
+        f_ck = work / "topics_progress.jsonl"  # one saved answer per window: a re-run resumes
+        if "topics" in redo:
+            f_ck.unlink(missing_ok=True)
+        events, digest = track(utts, get_llm(), speakers, window_s=o.window, debug_path=work / "topics_debug.jsonl",
+                               checkpoint=f_ck, model_id=f"{o.llm_url or ''}|{o.llm_name or ''}|{o.llm_model}")
         _save(f_ev, events)
         _save(f_dg, digest)
+        f_ck.unlink(missing_ok=True)
     events = _load(f_ev)
 
     final = events

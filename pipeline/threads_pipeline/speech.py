@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -16,26 +19,62 @@ def _progress(label: str, done: float, total: float, t0: float) -> None:
     progress.report(label, done, total, t0)
 
 
-def transcribe(x: np.ndarray, model: str = "small.en", language: str | None = "en", beam: int = 1, threads: int = 0) -> list[dict]:
+def transcribe(x: np.ndarray, model: str = "small.en", language: str | None = "en", beam: int = 1, threads: int = 0,
+               checkpoint: Path | None = None) -> list[dict]:
+    """With `checkpoint`, segments are saved as they're transcribed; a re-run keeps
+    them and transcribes only the audio after the last saved one."""
     from faster_whisper import WhisperModel
+
+    total = len(x) / SR
+    # what the saved segments depend on: the model settings and this exact audio
+    fp = hashlib.sha256(f"{model}|{language}|{beam}|{len(x)}".encode() + x[:: SR * 5].tobytes()).hexdigest()[:16]
+    out: list[dict] = []
+    if checkpoint and checkpoint.exists():
+        lines = checkpoint.read_text().splitlines()
+        try:
+            if lines and json.loads(lines[0]).get("fingerprint") == fp:
+                for ln in lines[1:]:
+                    out.append(json.loads(ln))
+        except json.JSONDecodeError:
+            pass  # keep what parsed; a line cut off by a crash is redone
+    resume = out[-1]["end"] if out else 0.0
+    ck = None
+    if checkpoint:
+        ck = open(checkpoint, "w")
+        ck.write(json.dumps({"fingerprint": fp}) + "\n")
+        for seg in out:
+            ck.write(json.dumps(seg, ensure_ascii=False) + "\n")
+        ck.flush()
+    if out:
+        print(f"  transcribe: resuming at {resume / 60:.1f} of {total / 60:.1f} min ({len(out)} saved segments)", file=sys.stderr)
+    if total - resume < 1.0:
+        if ck:
+            ck.close()
+        return out
 
     m = WhisperModel(model, device="auto", compute_type="auto", cpu_threads=threads or os.cpu_count() or 4)
     segments, _ = m.transcribe(
-        x,
+        x[int(resume * SR):],
         language=language,
         beam_size=beam,
         vad_filter=True,
         word_timestamps=True,
         condition_on_previous_text=False,  # avoids repetition loops on long audio
     )
-    total, t0, out = len(x) / SR, time.time(), []
+    t0 = time.time()
     for s in segments:
-        out.append({
-            "start": s.start, "end": s.end, "text": s.text.strip(),
-            "words": [{"start": w.start, "end": w.end, "word": w.word} for w in (s.words or [])],
-        })
-        _progress("transcribe", min(s.end, total), total, t0)
+        seg = {
+            "start": s.start + resume, "end": s.end + resume, "text": s.text.strip(),
+            "words": [{"start": w.start + resume, "end": w.end + resume, "word": w.word} for w in (s.words or [])],
+        }
+        out.append(seg)
+        if ck:
+            ck.write(json.dumps(seg, ensure_ascii=False) + "\n")
+            ck.flush()
+        _progress("transcribe", min(seg["end"], total) - resume, total - resume, t0)
     progress.done()
+    if ck:
+        ck.close()
     return out
 
 
