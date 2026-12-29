@@ -177,7 +177,7 @@ export class Viewer {
       const base = o.dotSize * (head ? 1.35 : 1);
       g.add(mesh);
       const el = document.createElement("div");
-      el.className = "label" + (head ? " head" : "") + (L.view === "side" ? " tilt" : "");
+      el.className = "label" + (head ? " head" : "") + (L.view === "side" && !L.vertical ? " tilt" : "");
       const txt = document.createElement("span");
       el.appendChild(txt);
       el.style.setProperty("--c", "#" + col(id).getHexString());

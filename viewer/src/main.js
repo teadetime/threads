@@ -12,7 +12,7 @@ const $ = (s) => document.querySelector(s);
 // ---------------------------------------------------------------------------
 const DEFAULTS = {
   layout: "river", colorBy: "thread", labels: "all", trail: "recent",
-  routed: true, ghost: false, assoc: true, follow: false, flat: false,
+  routed: true, ghost: false, assoc: true, follow: false, flat: false, flow: "lr",
   step: 1, spread: 1, dotSize: 0.28, branchWidth: 2.5, trailWidth: 4, trailLength: 60, transition: 6, bloom: 0.9,
 };
 const STORE = "threads.settings.v2";
@@ -32,7 +32,9 @@ const CONTROLS = [
   { k: "ghost", label: "show future", type: "check" },
   { k: "assoc", label: "associations", type: "check" },
   { k: "follow", label: "follow orb", type: "check" },
-  { k: "flat", label: "river: flat 2D", type: "check" },
+  { k: "flat", label: "river: flat 2D", type: "check", reframe: true },
+  { k: "flow", label: "river: direction", type: "select", reframe: true,
+    options: { lr: "left → right", tb: "top → bottom", bt: "bottom → top", rl: "right → left" } },
   { k: "step", label: "dot spacing", type: "range", min: 0.4, max: 2.5, step: 0.05 },
   { k: "spread", label: "branch spread", type: "range", min: 0.3, max: 2.5, step: 0.05 },
   { k: "dotSize", label: "dot size", type: "range", min: 0.08, max: 0.8, step: 0.02 },
@@ -86,12 +88,12 @@ for (const c of CONTROLS) {
     input = document.createElement("select");
     for (const [v, txt] of Object.entries(c.options)) input.add(new Option(txt, v));
     input.value = S[c.k];
-    input.onchange = () => { S[c.k] = input.value; save(); rebuild(); };
+    input.onchange = () => { S[c.k] = input.value; save(); rebuild({ resetCamera: !!c.reframe }); };
   } else if (c.type === "check") {
     input = document.createElement("input");
     input.type = "checkbox";
     input.checked = S[c.k];
-    input.onchange = () => { S[c.k] = input.checked; save(); rebuild(); };
+    input.onchange = () => { S[c.k] = input.checked; save(); rebuild({ resetCamera: !!c.reframe }); };
   } else {
     input = document.createElement("input");
     Object.assign(input, { type: "range", min: c.min, max: c.max, step: c.step, value: S[c.k] });
@@ -485,7 +487,8 @@ addEventListener("keydown", (e) => {
 let lastU = -1, lastNode = null;
 function updateSide() {
   const ui = model.utteranceAt(t);
-  if (ui !== lastU) {
+  if (fullOpen) updateFull(ui);
+  else if (ui !== lastU) {
     lastU = ui;
     const from = Math.max(0, ui - 5), to = Math.min(model.utterances.length, ui + 7);
     const html = [];
@@ -505,6 +508,104 @@ function updateSide() {
   }
 }
 $("#transcript").onclick = (e) => { const u = e.target.closest(".u"); if (u) t = +u.dataset.t; };
+
+// --- full transcript: read, search and jump through the whole conversation -------
+let fullOpen = localStorage.getItem("threads.fullTranscript") === "1";
+let fullFor = null, fullQuery = "", fullNow = -1, userScrolled = 0;
+const fullEl = $("#full");
+const reEsc = (q) => q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// Escape the text, then mark the search matches (on the escaped pieces, never raw HTML).
+const marked = (text, re) => (re ? String(text).split(re).map((p, i) => (i % 2 ? `<mark>${esc(p)}</mark>` : esc(p))).join("") : esc(text));
+// The topic a line belongs to, as a path ("Travel › Bikes"); the root "Conversation" is left out.
+const topicPath = (u) => {
+  const node = model.segments[model.segmentAt(u.t)].node;
+  return { node, path: model.ancestors(node).reverse().slice(1).map((id) => model.labelAt(id, u.t)) };
+};
+function buildFull() {
+  fullFor = model;
+  fullNow = -1;
+  const q = fullQuery.trim();
+  const re = q ? new RegExp(`(${reEsc(q)})`, "ig") : null;
+  const test = q ? new RegExp(reEsc(q), "i") : null;
+  const html = [];
+  let lastNode = null, hits = 0;
+  model.utterances.forEach((u, i) => {
+    const sp = model.speakers.get(u.speaker);
+    const name = sp?.name ?? u.speaker;
+    if (test && !test.test(u.text) && !test.test(name)) return;
+    hits++;
+    const { node, path } = topicPath(u);
+    if (node !== lastNode) {
+      lastNode = node;
+      const col = "#" + nodeColor(model, node).getHexString();
+      html.push(`<div class="h" data-t="${+u.t}" style="--c:${col}">${path.length ? path.map(esc).join(" › ") : "Start"} <small>${fmtTime(u.t)}</small></div>`);
+    }
+    html.push(`<div class="u" data-i="${i}" data-t="${+u.t}" style="--c:${esc(sp?.color ?? "#fff")}"><span class="tag">${fmtTime(u.t)}</span><b>${marked(name, re)}</b>${marked(u.text, re)}</div>`);
+  });
+  fullEl.innerHTML = html.join("") || `<div class="u">nothing matches "${esc(q)}"</div>`;
+  $("#fcount").textContent = q ? `${hits} line${hits === 1 ? "" : "s"} match` : `${model.utterances.length} lines · click one to jump there`;
+}
+function updateFull(ui) {
+  if (fullFor !== model) buildFull();
+  if (ui === fullNow) return;
+  fullEl.querySelector(".u.now")?.classList.remove("now");
+  fullNow = ui;
+  const el = fullEl.querySelector(`.u[data-i="${ui}"]`);
+  if (!el) return;
+  el.classList.add("now");
+  // Follow along, but not while someone is reading elsewhere or searching.
+  if (!fullQuery.trim() && performance.now() - userScrolled > 8000) {
+    fullEl.scrollTop = el.offsetTop - fullEl.clientHeight / 3;
+  }
+}
+function showFull(open) {
+  fullOpen = open;
+  localStorage.setItem("threads.fullTranscript", open ? "1" : "");
+  $("#side").classList.toggle("full", open);
+  $("#fullwrap").hidden = !open;
+  $("#fullbtn").setAttribute("aria-expanded", String(open));
+  $("#fullbtn").textContent = open ? "close full transcript" : "full transcript";
+  lastU = -1;
+  fullFor = null;
+  userScrolled = 0;
+}
+$("#fullbtn").onclick = () => showFull(!fullOpen);
+for (const ev of ["wheel", "touchmove", "keydown", "mousedown"]) fullEl.addEventListener(ev, () => (userScrolled = performance.now()), { passive: true });
+fullEl.onclick = (e) => {
+  const el = e.target.closest(".u[data-t], .h");
+  if (!el) return;
+  t = +el.dataset.t;
+  userScrolled = performance.now(); // stay where they clicked
+};
+let searchTimer = null;
+$("#fsearch").oninput = (e) => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { fullQuery = e.target.value; fullFor = null; fullEl.scrollTop = 0; }, 150);
+};
+$("#fsearch").onkeydown = (e) => { if (e.key === "Escape") { e.target.value = ""; fullQuery = ""; fullFor = null; } };
+// The whole transcript as plain text, with a heading wherever the topic changes.
+$("#ftxt").onclick = () => {
+  if (!model) return;
+  const title = model.meta?.title || "conversation";
+  const out = [title, "=".repeat(title.length), ""];
+  let lastNode = null;
+  for (const u of model.utterances) {
+    const { node, path } = topicPath(u);
+    if (node !== lastNode) {
+      lastNode = node;
+      out.push("", `## ${path.join(" > ") || "Start"}  [${fmtTime(u.t)}]`, "");
+    }
+    out.push(`[${fmtTime(u.t)}] ${model.speakers.get(u.speaker)?.name ?? u.speaker}: ${u.text}`);
+  }
+  const name = title.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-") || "conversation";
+  const a = Object.assign(document.createElement("a"), {
+    href: URL.createObjectURL(new Blob([out.join("\n") + "\n"], { type: "text/plain;charset=utf-8" })),
+    download: `${name}.transcript.txt`,
+  });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+showFull(fullOpen);
 
 let prev = performance.now();
 function tick(now) {

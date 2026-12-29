@@ -21,7 +21,9 @@ function cubic(a, b, c, d, n = 14) {
 // nearest free lane (up/down first, then front/back).
 // ---------------------------------------------------------------------------
 function river(model, o) {
-  const s = 5.5 * o.step, laneY = 2.6 * o.spread, laneZ = 3.4 * o.spread;
+  // Running up or down, side-by-side branches need room for their (horizontal) labels.
+  const vertical = o.flow === "tb" || o.flow === "bt";
+  const s = 5.5 * o.step * (vertical ? 0.8 : 1), laneY = 2.6 * o.spread * (vertical ? 2.6 : 1), laneZ = 3.4 * o.spread;
   const pos = new Map(), lane = new Map(), occ = new Map();
   const X = (id) => model.nodes.get(id).depth * s;
   const free = (key, x0, x1) => !(occ.get(key) ?? []).some(([a, b]) => a < x1 + s * 0.6 && x0 < b + s * 0.6);
@@ -50,7 +52,12 @@ function river(model, o) {
     if (model.nodes.get(n.parent).stem === id) return [a, b];
     return cubic(a, a.clone().add(V(s * 0.55, 0, 0)), b.clone().add(V(-s * 0.55, 0, 0)), b);
   };
-  return { pos, edgePts, view: "side" };
+  // Built flowing left -> right; turn the whole river (in the screen plane) for the other directions.
+  const angle = { lr: 0, tb: -Math.PI / 2, bt: Math.PI / 2, rl: Math.PI }[o.flow] ?? 0;
+  if (!angle) return { pos, edgePts, view: "side" };
+  const Z = V(0, 0, 1), turn = (p) => p.clone().applyAxisAngle(Z, angle);
+  const turned = new Map([...pos].map(([id, p]) => [id, turn(p)]));
+  return { pos: turned, edgePts: (id) => edgePts(id).map(turn), view: "side", vertical };
 }
 
 // ---------------------------------------------------------------------------
@@ -117,7 +124,7 @@ function canopy(model, o) {
 export const LAYOUTS = {
   river: {
     name: "River",
-    blurb: "Sideways git graph in 3D. Each train of thought is a straight lane of dots running left to right. Going deeper adds the next dot; a tangent or a return-then-new-direction S-curves out into its own lane. Flat mode makes it pure 2D.",
+    blurb: "Sideways git graph in 3D. Each train of thought is a straight lane of dots running left to right (or any way round: \"river: direction\"). Going deeper adds the next dot; a tangent or a return-then-new-direction S-curves out into its own lane. Flat mode makes it pure 2D.",
     make: river,
   },
   canopy: {
