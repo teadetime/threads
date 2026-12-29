@@ -9,7 +9,12 @@ services:
       - ./threads-models:/models  # downloaded models (~3 GB, re-downloadable)
     environment:
       THREADS_WHISPER: small.en   # tiny.en / base.en are faster, medium.en is better
-      # Uncomment to require a login (recommended if anyone else is on the network):
-      # THREADS_USER: me
-      # THREADS_PASSWORD: change-me
+      # Login, read from .env next to this file (recommended: Docker's published
+      # ports skip the host firewall, so everyone on the network can reach this):
+      #   printf 'THREADS_USER=me\nTHREADS_PASSWORD=%s\n' "$(openssl rand -base64 24)" > .env
+      # Without one, only http://<ip>:8080 and localhost work; add other names
+      # you use for this machine to THREADS_HOSTS (comma-separated).
+      THREADS_USER: ${THREADS_USER:-}
+      THREADS_PASSWORD: ${THREADS_PASSWORD:-}
+      THREADS_HOSTS: ${THREADS_HOSTS:-}
     restart: unless-stopped

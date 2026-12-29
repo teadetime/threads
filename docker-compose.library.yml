@@ -17,4 +17,7 @@ services:
     environment:
       THREADS_USER: ${THREADS_USER:?set THREADS_USER in .env}
       THREADS_PASSWORD: ${THREADS_PASSWORD:?set THREADS_PASSWORD in .env}
+      # Behind a reverse proxy on this host, uncomment so failed logins are counted
+      # per visitor instead of all together (only while the port is bound to 127.0.0.1):
+      # THREADS_TRUST_PROXY: "1"
     restart: unless-stopped

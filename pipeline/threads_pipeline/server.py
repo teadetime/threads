@@ -20,10 +20,17 @@ stages are cached, so a resume only redoes the interrupted stage.
 
 Login: set THREADS_USER and THREADS_PASSWORD (HTTP basic auth). Required in
 library-only mode unless THREADS_ALLOW_NO_AUTH=1.
+
+Without a login, only requests addressed to localhost or a bare IP are answered
+(a web page you visit can't use DNS tricks to read the library); list other
+names you use for the server in THREADS_HOSTS, comma-separated.
+THREADS_TRUST_PROXY=1: take the client address from the reverse proxy's
+header (only when the port is reachable by the proxy alone).
 """
 
 
 import base64
+import ipaddress
 import collections
 import json
 import os
@@ -39,6 +46,9 @@ from typing import Any
 
 from . import progress
 from .pipeline import Options, run
+
+
+MAX_AUDIO = int(os.environ.get("THREADS_MAX_AUDIO_GB", "4")) << 30
 
 
 class Jobs:
@@ -60,7 +70,7 @@ class Jobs:
 
     # --- storage ---------------------------------------------------------------
     def dir(self, id: str) -> Path:
-        if not id.isalnum():
+        if not (id.isascii() and id.isalnum()):
             raise KeyError(id)
         return self.root / id
 
@@ -90,9 +100,17 @@ class Jobs:
         id = uuid.uuid4().hex[:12]
         d = self.dir(id)
         d.mkdir(parents=True)
-        ext = Path(filename).suffix.lower()[:8] or ".bin"
+        ext = Path(filename).suffix.lower()
+        ext = ext if 1 < len(ext) <= 8 and ext[1:].isascii() and ext[1:].isalnum() else ".bin"
+        size = 0
         with open(d / f"audio{ext}", "wb") as f:
-            shutil.copyfileobj(fileobj, f, 1 << 20)
+            while chunk := fileobj.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_AUDIO:
+                    f.close()
+                    shutil.rmtree(d)
+                    raise ValueError(f"recording is larger than {MAX_AUDIO >> 30} GB")
+                f.write(chunk)
         job = {"id": id, "title": title or Path(filename).stem, "filename": filename, "audio": f"audio{ext}",
                "names": names, "speakers": speakers, "start": start, "duration": duration,
                "status": "queued", "stage": "queued", "progress": 0.0, "message": "", "error": None,
@@ -178,15 +196,56 @@ def serve(a) -> None:
     # client address arrives in a header; bind the port to localhost so only the
     # proxy can set it.
     failures: dict[str, collections.deque] = collections.defaultdict(collections.deque)
+    trust_proxy = os.environ.get("THREADS_TRUST_PROXY") == "1"
+    extra_hosts = {h.strip().lower() for h in os.environ.get("THREADS_HOSTS", "").split(",") if h.strip()}
 
     def client_ip(request: Request) -> str:
+        direct = request.client.host if request.client else "?"
+        if not trust_proxy:  # anyone can send these headers; only a proxy in front makes them true
+            return direct
         return (request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-                or (request.client.host if request.client else "?"))
+                or direct)
+
+    def host_ok(request: Request) -> bool:
+        """Without a login, answer only to names a DNS-rebinding page can't borrow."""
+        host = (request.headers.get("host") or "").lower()
+        name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+        name = name.strip("[]")
+        if name in ("localhost", *extra_hosts) or name.endswith(".localhost"):
+            return True
+        try:
+            ipaddress.ip_address(name)
+            return True
+        except ValueError:
+            return False
+
+    def cross_site(request: Request) -> bool:
+        """A write that a browser made on behalf of some other site (CSRF).
+
+        Browsers attach a saved login to cross-site form posts, so a page you
+        visit could otherwise queue jobs or add conversations. The CLI sends
+        neither header and is unaffected."""
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return False
+        site = request.headers.get("sec-fetch-site")
+        if site is not None:
+            return site not in ("same-origin", "none")
+        origin = request.headers.get("origin")
+        if origin:
+            return origin.split("://", 1)[-1].lower() != (request.headers.get("host") or "").lower()
+        return False
 
     @app.middleware("http")
     async def basic_auth(request: Request, call_next):
+        if not (user and password) and not host_ok(request):
+            return Response("unknown host name: add it to THREADS_HOSTS, or set a login", status_code=421)
+        if cross_site(request):
+            return Response("cross-site request refused", status_code=403)
         if user and password:
             ip, now = client_ip(request), time.time()
+            if len(failures) > 10_000:  # forget stale addresses rather than grow forever
+                for k in [k for k, v in failures.items() if not v or now - v[-1] > 600]:
+                    del failures[k]
             q = failures[ip]
             while q and now - q[0] > 600:
                 q.popleft()
@@ -226,19 +285,30 @@ def serve(a) -> None:
                    speakers: int = Form(2), start: float = Form(0.0), duration: float | None = Form(None)):
         if library_only:
             raise HTTPException(403, "this server only stores results: process in the browser or with `threads process`, then upload")
-        names_l = [n.strip() for n in names.split(",") if n.strip()]
-        return jobs.create(file.filename or "audio", file.file, title, names_l, speakers, start, duration or None)
+        names_l = [n.strip()[:60] for n in names.split(",") if n.strip()][:20]
+        try:
+            return jobs.create(file.filename or "audio", file.file, title[:200], names_l, speakers, start, duration or None)
+        except ValueError as e:
+            raise HTTPException(413, str(e))
 
     MAX_UPLOAD = 50 << 20  # a 3 h conversation is a few MB
 
     @app.post("/api/conversations")
     async def upload_conversation(request: Request):
         """A finished .threads.json, processed in a browser or by `threads process`."""
-        if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            raise HTTPException(400, "bad content-length")
+        if declared > MAX_UPLOAD:
             raise HTTPException(413, "too large")
-        body = await request.body()
-        if len(body) > MAX_UPLOAD:
-            raise HTTPException(413, "too large")
+        parts, size = [], 0
+        async for chunk in request.stream():  # count as it arrives: a chunked upload has no length
+            size += len(chunk)
+            if size > MAX_UPLOAD:
+                raise HTTPException(413, "too large")
+            parts.append(chunk)
+        body = b"".join(parts)
         try:
             log: Any = json.loads(body)
         except json.JSONDecodeError:
@@ -259,19 +329,33 @@ def serve(a) -> None:
     @app.patch("/api/jobs/{id}")
     async def patch_job(id: str, request: Request):
         """Rename the conversation or the speakers without reprocessing."""
-        body = await request.json()
+        try:
+            body = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise HTTPException(400, "not JSON")
         try:
             j = jobs.get(id)
         except (OSError, KeyError):
             raise HTTPException(404)
-        upd = {k: body[k] for k in ("title", "names") if k in body}
+        if not isinstance(body, dict):
+            raise HTTPException(400, "expected an object")
+        upd: dict[str, Any] = {}
+        if "title" in body:
+            if not isinstance(body["title"], str) or not body["title"].strip():
+                raise HTTPException(400, "title must be text")
+            upd["title"] = body["title"].strip()[:200]
+        if "names" in body:
+            n = body["names"]
+            if not (isinstance(n, list) and len(n) <= 20 and all(isinstance(x, str) for x in n)):
+                raise HTTPException(400, "names must be a list of text")
+            upd["names"] = [x.strip()[:60] for x in n]
         res = jobs.dir(id) / "result.threads.json"
         if res.exists():
             log = json.loads(res.read_text())
             if "title" in upd:
                 log["meta"]["title"] = upd["title"]
             if "names" in upd:
-                for i, s in enumerate(log["meta"]["speakers"]):
+                for i, s in enumerate(log["meta"].get("speakers") or []):
                     if i < len(upd["names"]) and upd["names"][i]:
                         s["name"] = upd["names"][i]
             res.write_text(json.dumps(log))
@@ -304,4 +388,5 @@ def serve(a) -> None:
         print(f"note: no built viewer at {dist}; API only (build with: cd viewer && npm run build)")
 
     print(f"threads server{' (library only)' if library_only else ''}: http://{a.host}:{a.port}  data: {data}")
-    uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
+    # proxy_headers off: whether to believe X-Forwarded-For is THREADS_TRUST_PROXY's call (see client_ip)
+    uvicorn.run(app, host=a.host, port=a.port, log_level="warning", proxy_headers=False)

@@ -53,7 +53,11 @@ docker compose up -d --build          # first build compiles llama.cpp: ~10-20 m
 - First start downloads ~3 GB of models into `./threads-models` (once).
 - Uploads and results live in `./threads-data`. That folder is private: back it up, don't share it.
 - Jobs run one at a time and survive restarts (finished stages are cached).
-- Set `THREADS_USER` / `THREADS_PASSWORD` in `docker-compose.yml` to require a login.
+- Put `THREADS_USER` / `THREADS_PASSWORD` in a `.env` file next to `docker-compose.yml` to
+  require a login (recommended: Docker's published ports skip the host firewall).
+- Without a login the server only answers at `localhost` or its IP address, so a web page
+  you visit can't reach it through a borrowed domain name. Add other names you use for it
+  to `THREADS_HOSTS` (comma-separated).
   Expose it to friends over Tailscale / your VPN, not the open internet.
 - Speed on an i5-9500T-class CPU: expect roughly 1.5-2x the recording length
   (a 3 h conversation is an overnight job).

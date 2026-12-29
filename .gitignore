@@ -5,6 +5,16 @@ shots/
 recordings/
 *.wav
 *.m4a
+*.mp3
+*.mp4
+*.flac
+*.ogg
+*.opus
+*.webm
+*.aac
+# results of real conversations (the demos are fake and stay tracked)
+*.threads.json
+!viewer/public/data/*.threads.json
 # real conversations: never commit
 viewer/public/data/private/
 threads-out/

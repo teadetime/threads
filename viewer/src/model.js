@@ -110,6 +110,8 @@ export function buildModel(log) {
   const branchHue = new Map([[root, 0.12]]);
   branches.forEach((b, i) => branchHue.set(b, (0.55 + i / Math.max(1, branches.length)) % 1));
 
+  // A colour from the file goes into CSS: accept only plain hex, never url() or other CSS.
+  for (const s of log.meta.speakers) if (!/^#[0-9a-f]{3,8}$/i.test(String(s.color))) s.color = "#94a3b8";
   const speakers = new Map(log.meta.speakers.map((s) => [s.id, s]));
 
   const segmentAt = (t) => {

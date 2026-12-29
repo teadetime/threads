@@ -162,7 +162,10 @@ async function saveSpeakers() {
   rebuild();
   try {
     const [kind, id] = [current.key.slice(0, current.key.indexOf(":")), current.key.slice(current.key.indexOf(":") + 1)];
-    if (kind === "server") await serverPatch(id, { names: log.meta.speakers.map((s) => s.name) });
+    if (kind === "server") {
+      const r = await serverPatch(id, { names: log.meta.speakers.map((s) => s.name) });
+      if (!r.ok) throw new Error((await r.text().catch(() => "")) || `HTTP ${r.status}`);
+    }
     else if (kind === "local") await local.update(id, log);
     else { // a demo or dev file can't be changed in place: keep a renamed copy here
       const lid = await local.put(log, log.meta?.title);
@@ -269,10 +272,10 @@ function renderJobs() {
     ...browserJobs.values(),
   ];
   $("#jobs").innerHTML = active.map((j) => `
-    <div class="job ${j.status === "error" ? "error" : ""}" data-id="${j.id}" data-where="${j.where}">
-      <div class="t"><b>${esc(j.title)}</b><span>${j.where} · ${j.status === "queued" ? "queued" : j.status === "error" ? "failed" : j.stage}</span></div>
+    <div class="job ${j.status === "error" ? "error" : ""}" data-id="${esc(j.id)}" data-where="${esc(j.where)}">
+      <div class="t"><b>${esc(j.title)}</b><span>${esc(j.where)} · ${esc(j.status === "queued" ? "queued" : j.status === "error" ? "failed" : j.stage)}</span></div>
       <div class="bar"><i style="width:${(100 * (j.status === "error" ? 1 : j.progress || 0)).toFixed(1)}%"></i></div>
-      <div class="m">${esc(j.status === "error" ? j.error : j.message || "")}${j.status === "error" && j.where === "my server" ? ` · <a href="#" data-del="${j.id}">remove</a>` : ""}</div>
+      <div class="m">${esc(j.status === "error" ? j.error : j.message || "")}${j.status === "error" && j.where === "my server" ? ` · <a href="#" data-del="${esc(j.id)}">remove</a>` : ""}</div>
     </div>`).join("");
 }
 $("#jobs").onclick = async (e) => {
